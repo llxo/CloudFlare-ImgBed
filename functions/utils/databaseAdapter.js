@@ -6,6 +6,8 @@
 import { D1Database } from './d1Database.js';
 import { getExpiresAt, buildExpiryMarkerKey } from './fileExpiryHelpers.js';
 
+const kvBatchLeaders = new Set();
+
 /**
  * 创建数据库适配器
  * @param {Object} env - 环境变量
@@ -64,6 +66,142 @@ class KVAdapter {
     async list(options) {
         options = options || {};
         return await this.kv.list(options);
+    }
+
+    // 通过 Telegram FileUniqueId 或 FileId 查找已有文件（去重用）
+    async findByTgFile(fileUniqueId, fileId) {
+        if (fileUniqueId) {
+            const byUnique = await this.kv.get(`tg_dedup_u_${fileUniqueId}`);
+            if (byUnique) return byUnique;
+        }
+        if (fileId) {
+            const byId = await this.kv.get(`tg_dedup_${fileId}`);
+            if (byId) return byId;
+        }
+        return null;
+    }
+
+    // 尝试占位去重索引（KV 无原生原子 INSERT OR IGNORE，采用查后写）
+    async tryReserveTgDedup(fileUniqueId, fileId, fullId) {
+        const existingId = await this.findByTgFile(fileUniqueId, fileId);
+        if (existingId) {
+            return { reserved: false, existingId };
+        }
+        await this.saveTgDedup(fileUniqueId, fileId, fullId);
+        return { reserved: true, existingId: null };
+    }
+
+    // 保存 Telegram 去重反向索引（同时记录 UniqueId 与 FileId）
+    async saveTgDedup(fileUniqueId, fileId, fullId) {
+        const promises = [];
+        if (fileUniqueId) {
+            promises.push(this.kv.put(`tg_dedup_u_${fileUniqueId}`, fullId));
+        }
+        if (fileId) {
+            promises.push(this.kv.put(`tg_dedup_${fileId}`, fullId));
+        }
+        await Promise.all(promises);
+    }
+
+    // 删除 Telegram 去重反向索引（用于写入失败回滚）
+    async deleteTgDedup(fileUniqueId, fileId) {
+        const promises = [];
+        if (fileUniqueId) {
+            promises.push(this.kv.delete(`tg_dedup_u_${fileUniqueId}`));
+            promises.push(this.kv.delete(`tg_dedup_${fileUniqueId}`));
+        }
+        if (fileId) {
+            promises.push(this.kv.delete(`tg_dedup_${fileId}`));
+        }
+        await Promise.all(promises);
+    }
+
+    // 抢占 Telegram 聊天窗口汇总锁（同一 isolate 内存互斥 + KV 过期检查 + ownerToken）
+    async tryAcquireTgWindowLock(lockKey, ttlMs = 60000, ownerToken = '') {
+        if (kvBatchLeaders.has(lockKey)) {
+            return false;
+        }
+        kvBatchLeaders.add(lockKey);
+        let acquired = false;
+        try {
+            const now = Date.now();
+            const existingRaw = await this.kv.get(lockKey);
+            if (existingRaw) {
+                try {
+                    const existing = JSON.parse(existingRaw);
+                    if ((existing.expiresAt || 0) > now) {
+                        return false;
+                    }
+                } catch (_) {
+                    return false;
+                }
+            }
+            const ttlSeconds = Math.max(60, Math.ceil(ttlMs / 1000));
+            await this.kv.put(lockKey, JSON.stringify({
+                expiresAt: now + ttlMs,
+                ownerToken: ownerToken || ''
+            }), { expirationTtl: ttlSeconds });
+            acquired = true;
+            return true;
+        } finally {
+            if (!acquired) {
+                kvBatchLeaders.delete(lockKey);
+            }
+        }
+    }
+
+    async releaseTgWindowLock(lockKey, ownerToken = '') {
+        kvBatchLeaders.delete(lockKey);
+        if (ownerToken) {
+            const existingRaw = await this.kv.get(lockKey);
+            if (!existingRaw) return;
+            try {
+                const existing = JSON.parse(existingRaw);
+                if (existing.ownerToken && existing.ownerToken !== ownerToken) {
+                    return;
+                }
+            } catch (_) {
+                return;
+            }
+        }
+        await this.kv.delete(lockKey);
+    }
+
+    // 写入单张待汇总条目（KV 按独立键存储，_scope 供 D1 适配器接口对齐）
+    async addTgPendingItem(itemKey, _scope, itemData) {
+        await this.kv.put(itemKey, JSON.stringify(itemData), { expirationTtl: 3600 });
+    }
+
+    // 列出当前会话待汇总条目（KV 按前缀扫描，_scope 供 D1 适配器接口对齐）
+    async listTgPendingItems(itemPrefix, _scope) {
+        const keys = [];
+        let cursor = undefined;
+        do {
+            const res = await this.kv.list({ prefix: itemPrefix, cursor });
+            if (res?.keys?.length) {
+                keys.push(...res.keys.map(k => k.name));
+            }
+            cursor = res?.list_complete ? undefined : res?.cursor;
+        } while (cursor);
+
+        keys.sort();
+        const values = await Promise.all(keys.map(k => this.kv.get(k)));
+        const items = [];
+        for (let i = 0; i < keys.length; i++) {
+            const raw = values[i];
+            if (!raw) continue;
+            try {
+                items.push({ key: keys[i], data: JSON.parse(raw) });
+            } catch (_) {}
+        }
+        return items;
+    }
+
+    // 移除已汇总条目并返回数据
+    async claimTgPendingItems(items) {
+        if (!items || items.length === 0) return [];
+        await Promise.all(items.map(item => this.kv.delete(item.key)));
+        return items.map(item => item.data);
     }
 
     // 为了兼容性，添加一些别名方法

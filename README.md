@@ -128,6 +128,10 @@ Follow the latest features, bug fixes, compatibility changes, and upgrade notes.
 
 [![Recent Updates](https://recent-update.cfbed.sanyue.de/en)](https://cfbed.sanyue.de/en/guide/update-log.html)
 
+## 🤖 Telegram Bot Webhook Setup
+
+This branch adds Telegram Bot Webhook integration to sync images sent in your Telegram group to the image bed with event-driven batch notifications, global deduplication, original dimension parsing, and default channel `Chat ID` isolation. See **[TELEGRAM_BOT.md](TELEGRAM_BOT.md)** for full details and setup instructions.
+
 # 4. 🌱 Ecosystem
 
 An open-source ecosystem grows through community support. Visit the [CloudFlare ImgBed Ecosystem](https://cfbed.sanyue.de/en/about/ecosystem.html) page to explore the following resources and more:

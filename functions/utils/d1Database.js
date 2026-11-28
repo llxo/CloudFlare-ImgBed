@@ -381,8 +381,8 @@ D1Database.prototype.extractMetadataFields = function(metadata) {
         channel: metadata.Channel || null,
         channelName: metadata.ChannelName || null,
         tgFileId: metadata.TgFileId || null,
-        tgChatId: null,
-        tgBotToken: null,
+        tgChatId: metadata.TgChatId || null,
+        tgBotToken: metadata.TgBotToken || null,
         isChunked: metadata.IsChunked || false
     };
 };
@@ -390,12 +390,207 @@ D1Database.prototype.extractMetadataFields = function(metadata) {
 // ==================== 通用方法 ====================
 
 /**
+ * 操作 other_data 表（用于存放 Telegram 临时状态、用户上传目录配置、防抖批次等，避免污染 files 表）
+ */
+D1Database.prototype.putOtherData = function(key, value, type) {
+    var query = 'INSERT OR REPLACE INTO other_data (key, value, type, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)';
+    var stmt = this.db.prepare(query);
+    return stmt.bind(key, typeof value === 'object' ? JSON.stringify(value) : String(value), type || 'telegram').run();
+};
+
+D1Database.prototype.getOtherData = function(key) {
+    var query = 'SELECT value FROM other_data WHERE key = ?';
+    var stmt = this.db.prepare(query);
+    return stmt.bind(key).first().then(function(result) {
+        return result ? result.value : null;
+    });
+};
+
+D1Database.prototype.deleteOtherData = function(key) {
+    var query = 'DELETE FROM other_data WHERE key = ?';
+    var stmt = this.db.prepare(query);
+    return stmt.bind(key).run();
+};
+
+/**
+ * 通过 Telegram FileUniqueId 或 FileId 查找已有文件（去重用）
+ * 彻底废弃对 files 表的未索引字段查询，100% 走 other_data 主键点查（PRIMARY KEY），绝对不发生全表扫描
+ */
+D1Database.prototype.findByTgFile = function(fileUniqueId, fileId) {
+    var self = this;
+    var lookupKeys = [];
+    if (fileUniqueId) {
+        lookupKeys.push('tg_dedup_u_' + fileUniqueId);
+        // 兼容历史版本未加 u_ 前缀写入的记录
+        lookupKeys.push('tg_dedup_' + fileUniqueId);
+    }
+    if (fileId) {
+        lookupKeys.push('tg_dedup_' + fileId);
+    }
+    if (lookupKeys.length === 0) {
+        return Promise.resolve(null);
+    }
+
+    var idx = 0;
+    function next() {
+        if (idx >= lookupKeys.length) return Promise.resolve(null);
+        var key = lookupKeys[idx++];
+        return self.getOtherData(key).then(function(res) {
+            return res || next();
+        });
+    }
+    return next();
+};
+
+/**
+ * 原子占位 Telegram 去重索引（利用 PRIMARY KEY + INSERT OR IGNORE 消除并发 TOCTOU 竞态）
+ * @returns {Promise<{reserved: boolean, existingId: string|null}>}
+ */
+D1Database.prototype.tryReserveTgDedup = function(fileUniqueId, fileId, fullId) {
+    var self = this;
+    var primaryKey = fileUniqueId ? ('tg_dedup_u_' + fileUniqueId) : (fileId ? ('tg_dedup_' + fileId) : null);
+    if (!primaryKey) {
+        return Promise.resolve({ reserved: true, existingId: null });
+    }
+
+    var insertStmt = this.db.prepare(
+        'INSERT OR IGNORE INTO other_data (key, value, type, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)'
+    );
+    return insertStmt.bind(primaryKey, String(fullId), 'dedup').run().then(function(result) {
+        if (result && result.meta && result.meta.changes > 0) {
+            if (fileUniqueId && fileId) {
+                return self.putOtherData('tg_dedup_' + fileId, fullId, 'dedup').then(function() {
+                    return { reserved: true, existingId: null };
+                });
+            }
+            return { reserved: true, existingId: null };
+        }
+        return self.findByTgFile(fileUniqueId, fileId).then(function(existingId) {
+            return { reserved: false, existingId: existingId || null };
+        });
+    });
+};
+
+/**
+ * 保存 Telegram 去重索引
+ * 在 other_data 写入主键映射，实现 O(1) 绝对主键点查
+ */
+D1Database.prototype.saveTgDedup = function(fileUniqueId, fileId, fullId) {
+    var promises = [];
+    if (fileUniqueId) {
+        promises.push(this.putOtherData('tg_dedup_u_' + fileUniqueId, fullId, 'dedup'));
+    }
+    if (fileId) {
+        promises.push(this.putOtherData('tg_dedup_' + fileId, fullId, 'dedup'));
+    }
+    return Promise.all(promises);
+};
+
+/**
+ * 删除 Telegram 去重索引（用于写入失败回滚）
+ */
+D1Database.prototype.deleteTgDedup = function(fileUniqueId, fileId) {
+    var promises = [];
+    if (fileUniqueId) {
+        promises.push(this.deleteOtherData('tg_dedup_u_' + fileUniqueId));
+        promises.push(this.deleteOtherData('tg_dedup_' + fileUniqueId));
+    }
+    if (fileId) {
+        promises.push(this.deleteOtherData('tg_dedup_' + fileId));
+    }
+    return Promise.all(promises);
+};
+
+/**
+ * 原子抢占 Telegram 聊天窗口汇总锁（支持过期锁 CAS 接管与 ownerToken 校验）
+ */
+D1Database.prototype.tryAcquireTgWindowLock = function(lockKey, ttlMs, ownerToken) {
+    var self = this;
+    var now = Date.now();
+    var payload = JSON.stringify({
+        expiresAt: now + (ttlMs || 60000),
+        ownerToken: ownerToken || ''
+    });
+    var insertStmt = this.db.prepare(
+        'INSERT OR IGNORE INTO other_data (key, value, type, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)'
+    );
+    return insertStmt.bind(lockKey, payload, 'telegram').run().then(function(result) {
+        if (result && result.meta && result.meta.changes > 0) {
+            return true;
+        }
+        var takeoverStmt = self.db.prepare(
+            "UPDATE other_data SET value = ?, updated_at = CURRENT_TIMESTAMP " +
+            "WHERE key = ? AND CAST(COALESCE(json_extract(value, '$.expiresAt'), 0) AS INTEGER) <= ?"
+        );
+        return takeoverStmt.bind(payload, lockKey, now).run().then(function(updateRes) {
+            return Boolean(updateRes && updateRes.meta && updateRes.meta.changes > 0);
+        });
+    });
+};
+
+D1Database.prototype.releaseTgWindowLock = function(lockKey, ownerToken) {
+    if (ownerToken) {
+        var stmt = this.db.prepare(
+            "DELETE FROM other_data WHERE key = ? AND json_extract(value, '$.ownerToken') = ?"
+        );
+        return stmt.bind(lockKey, ownerToken).run();
+    }
+    return this.deleteOtherData(lockKey);
+};
+
+/**
+ * 写入单张待汇总条目（每图独立主键，避免并发读-改-写丢更新）
+ */
+D1Database.prototype.addTgPendingItem = function(itemKey, scope, itemData) {
+    return this.putOtherData(itemKey, itemData, scope);
+};
+
+/**
+ * 按会话作用域查询待汇总条目（走 idx_other_data_type 索引）
+ */
+D1Database.prototype.listTgPendingItems = function(itemPrefix, scope) {
+    var query = 'SELECT key, value FROM other_data WHERE type = ? ORDER BY key ASC';
+    var stmt = this.db.prepare(query);
+    return stmt.bind(scope).all().then(function(response) {
+        var items = [];
+        var results = (response && response.results) || [];
+        for (var i = 0; i < results.length; i++) {
+            try {
+                items.push({
+                    key: results[i].key,
+                    data: JSON.parse(results[i].value)
+                });
+            } catch (_) {}
+        }
+        return items;
+    });
+};
+
+/**
+ * 原子认领并移除待汇总条目（仅返回本次实际删除成功的条目，杜绝多实例重复播报）
+ */
+D1Database.prototype.claimTgPendingItems = function(items) {
+    var self = this;
+    if (!items || items.length === 0) return Promise.resolve([]);
+    return Promise.all(items.map(function(item) {
+        return self.db.prepare('DELETE FROM other_data WHERE key = ?').bind(item.key).run().then(function(res) {
+            return (res && res.meta && res.meta.changes > 0) ? item.data : null;
+        });
+    })).then(function(claimed) {
+        return claimed.filter(Boolean);
+    });
+};
+
+/**
  * 通用的put方法，根据key类型自动选择存储位置
  */
 D1Database.prototype.put = function(key, value, options) {
     options = options || {};
 
-    if (key.startsWith('manage@index@operation_')) {
+    if (key.startsWith('tg_') || key.startsWith('telegram_')) {
+        // Telegram 临时状态、批次聚合与目录配置，安全存入 other_data 表，绝对不污染 files 表
+        return this.putOtherData(key, value, 'telegram');
+    } else if (key.startsWith('manage@index@operation_')) {
         var operationId = key.replace('manage@index@operation_', '');
         var operation = JSON.parse(value);
         return this.putIndexOperation(operationId, operation);
@@ -414,7 +609,9 @@ D1Database.prototype.put = function(key, value, options) {
 D1Database.prototype.get = function(key) {
     var self = this;
 
-    if (key.startsWith('manage@index@operation_')) {
+    if (key.startsWith('tg_') || key.startsWith('telegram_')) {
+        return this.getOtherData(key);
+    } else if (key.startsWith('manage@index@operation_')) {
         var operationId = key.replace('manage@index@operation_', '');
         return this.getIndexOperation(operationId).then(function(operation) {
             return operation ? JSON.stringify(operation) : null;
@@ -447,7 +644,9 @@ D1Database.prototype.getWithMetadata = function(key) {
  * 通用的delete方法
  */
 D1Database.prototype.delete = function(key) {
-    if (key.startsWith('manage@index@operation_')) {
+    if (key.startsWith('tg_') || key.startsWith('telegram_')) {
+        return this.deleteOtherData(key);
+    } else if (key.startsWith('manage@index@operation_')) {
         var operationId = key.replace('manage@index@operation_', '');
         return this.deleteIndexOperation(operationId);
     } else if (key.startsWith('manage@')) {
