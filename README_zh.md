@@ -130,9 +130,9 @@ https://github.com/user-attachments/assets/5de3b74c-7d55-44f0-834e-0728e4c3e873
 
 [![更新日志](https://recent-update.cfbed.sanyue.de/cn)](https://cfbed.sanyue.de/guide/update-log.html)
 
-## 🤖 Telegram Bot Webhook 配置备忘
+## Telegram Bot Webhook 说明
 
-本分支新增了通过 Telegram Bot Webhook 自动同步群内图片至图床的能力（支持无轮询聚合通知、全局去重、原图尺寸解析与默认群组权限隔离），完整架构说明与初始化步骤请查看 **[TELEGRAM_BOT.md](TELEGRAM_BOT.md)**。
+支持通过 Telegram Bot Webhook 将群内发送的图片同步到图床，支持批量合并通知、重复图片跳过、原图尺寸解析及按渠道 `Chat ID` 限制权限。具体配置和使用方法见 **[TELEGRAM_BOT.md](TELEGRAM_BOT.md)**。
 
 # 4. 🌱 项目生态
 

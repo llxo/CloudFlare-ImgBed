@@ -48,8 +48,8 @@ export async function sendWindowNotifications(telegramAPI, chatId, claimedItems)
             await sendTelegramHtml(
                 telegramAPI,
                 chatId,
-                `✅ <b>图片保存成功</b>\n\n` +
-                `📁 <b>存放目录</b>: <code>${escapeHtml(dirDisplay)}</code>\n` +
+                `✅ <b>保存成功</b>\n\n` +
+                `📁 <b>目录</b>: <code>${escapeHtml(dirDisplay)}</code>\n` +
                 `📊 <b>大小</b>: ${single.sizeMB} MB\n` +
                 dimensionInfo +
                 `🔗 <b>文件ID</b>: <code>${escapeHtml(single.id)}</code>`
@@ -61,7 +61,7 @@ export async function sendWindowNotifications(telegramAPI, chatId, claimedItems)
             await sendTelegramHtml(
                 telegramAPI,
                 chatId,
-                `⚠️ <b>该图片已存在于图库中（已自动去重）</b>\n\n` +
+                `⚠️ <b>图片已存在，已跳过</b>\n\n` +
                 `🔗 <b>文件ID</b>: <code>${escapeHtml(single.id)}</code>`,
                 opts
             );
@@ -72,7 +72,7 @@ export async function sendWindowNotifications(telegramAPI, chatId, claimedItems)
             await sendTelegramHtml(
                 telegramAPI,
                 chatId,
-                `❌ <b>图片保存失败</b>\n\n` +
+                `❌ <b>保存失败</b>\n\n` +
                 `📄 <b>文件</b>: <code>${escapeHtml(single.fileName || 'image')}</code>\n` +
                 `⚠️ <b>原因</b>: ${escapeHtml(single.error || '未知错误')}`,
                 opts
@@ -81,7 +81,7 @@ export async function sendWindowNotifications(telegramAPI, chatId, claimedItems)
         return;
     }
 
-    // 多图窗口：发 1 条精简汇总卡片，再对每张失败图片逐条引用回复原消息
+    // 多图窗口：发 1 条汇总消息，再对每张失败图片逐条引用回复原消息
     const totalBytes = savedItems.reduce((acc, item) => {
         if (typeof item.sizeBytes === 'number' && item.sizeBytes > 0) {
             return acc + item.sizeBytes;
@@ -93,23 +93,24 @@ export async function sendWindowNotifications(telegramAPI, chatId, claimedItems)
     const dirDisplay = firstSaved?.uploadDir ? `/${firstSaved.uploadDir}/` : '/';
 
     const title = failedItems.length > 0
-        ? '⚠️ <b>批量保存完成（含失败）</b>'
-        : '✅ <b>批量保存完成</b>';
+        ? '⚠️ <b>处理完成（部分失败）</b>'
+        : '✅ <b>处理完成</b>';
 
-    const lines = [
-        title,
-        '',
-        `📦 <b>成功保存</b>: ${savedItems.length} 张`
-    ];
+    const lines = [title, ''];
+    if (savedItems.length > 0 || (dedupItems.length === 0 && failedItems.length === 0)) {
+        lines.push(`✅ <b>已保存</b>: ${savedItems.length} 张`);
+    }
     if (savedItems.length > 0) {
-        lines.push(`📊 <b>总计大小</b>: ${totalSize} MB`);
-        lines.push(`📁 <b>存放目录</b>: <code>${escapeHtml(dirDisplay)}</code>`);
+        lines.push(`📊 <b>总大小</b>: ${totalSize} MB`);
+        lines.push(`📁 <b>目录</b>: <code>${escapeHtml(dirDisplay)}</code>`);
         lines.push(`🔗 <b>首个文件</b>: <code>${escapeHtml(firstSaved.id)}</code>`);
     }
     if (dedupItems.length > 0) {
         lines.push(`♻️ <b>重复跳过</b>: ${dedupItems.length} 张`);
     }
-    lines.push(`❌ <b>保存失败</b>: ${failedItems.length} 张`);
+    if (failedItems.length > 0) {
+        lines.push(`❌ <b>保存失败</b>: ${failedItems.length} 张`);
+    }
 
     await sendTelegramHtml(telegramAPI, chatId, lines.join('\n'));
 

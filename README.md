@@ -128,9 +128,9 @@ Follow the latest features, bug fixes, compatibility changes, and upgrade notes.
 
 [![Recent Updates](https://recent-update.cfbed.sanyue.de/en)](https://cfbed.sanyue.de/en/guide/update-log.html)
 
-## 🤖 Telegram Bot Webhook Setup
+## Telegram Bot Webhook Setup
 
-This branch adds Telegram Bot Webhook integration to sync images sent in your Telegram group to the image bed with event-driven batch notifications, global deduplication, original dimension parsing, and default channel `Chat ID` isolation. See **[TELEGRAM_BOT.md](TELEGRAM_BOT.md)** for full details and setup instructions.
+Supports syncing images sent in a Telegram group to the image bed via Webhook, with batched notifications, duplicate skipping, original image dimension parsing, and channel `Chat ID` access restriction. See **[TELEGRAM_BOT.md](TELEGRAM_BOT.md)** for setup and usage instructions.
 
 # 4. 🌱 Ecosystem
 

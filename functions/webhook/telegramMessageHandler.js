@@ -170,9 +170,9 @@ async function handleCommand(db, telegramAPI, chatId, text) {
             await sendTelegramHtml(
                 telegramAPI,
                 chatId,
-                `📁 <b>当前上传目录</b>: <code>${escapeHtml(dirDisplay)}</code>\n\n` +
-                `修改目录: <code>/dir 目录名</code>\n` +
-                `重置根目录: <code>/dir /</code>`
+                `📁 <b>当前目录</b>: <code>${escapeHtml(dirDisplay)}</code>\n\n` +
+                `切换目录: <code>/dir 目录名</code>\n` +
+                `根目录: <code>/dir /</code>`
             );
             return true;
         }
@@ -194,14 +194,14 @@ async function handleCommand(db, telegramAPI, chatId, text) {
             await sendTelegramHtml(
                 telegramAPI,
                 chatId,
-                `✅ 上传目录已设置为: <code>/${escapeHtml(dirName)}/</code>`
+                `✅ 上传目录已设为: <code>/${escapeHtml(dirName)}/</code>`
             );
         } else {
             await db.delete(`telegram_upload_dir_${chatId}`);
             await sendTelegramHtml(
                 telegramAPI,
                 chatId,
-                `✅ 上传目录已重置为根目录 <code>/</code>`
+                `✅ 已重置为根目录 <code>/</code>`
             );
         }
         return true;
@@ -213,13 +213,11 @@ async function handleCommand(db, telegramAPI, chatId, text) {
         await sendTelegramHtml(
             telegramAPI,
             chatId,
-            `🤖 <b>Cloudflare-ImgBed 图床机器人已就绪</b>\n\n` +
-            `📌 <b>使用说明</b>：\n` +
-            `• 直接发送图片或原图文档，将自动秒级保存。\n` +
-            `• 相同图片基于永久全局唯一指纹自动去重。\n\n` +
-            `📁 <b>当前存储目录</b>: <code>${escapeHtml(dirDisplay)}</code>\n` +
+            `<b>Cloudflare-ImgBed</b>\n\n` +
+            `直接发送图片或图片文件即可保存到图床，重复图片会自动跳过。\n\n` +
+            `📁 <b>当前目录</b>: <code>${escapeHtml(dirDisplay)}</code>\n` +
             `• 切换目录: <code>/dir 目录名</code>\n` +
-            `• 重置目录: <code>/dir /</code>`
+            `• 根目录: <code>/dir /</code>`
         );
         return true;
     }
